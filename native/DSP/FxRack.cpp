@@ -20,6 +20,19 @@ void FxRack::prepare(float sampleRate) noexcept {
     inDcL_.prepare (sr_);  inDcR_.prepare (sr_);
     outDcL_.prepare (sr_); outDcR_.prepare (sr_);
 
+    // Master output stage. The canonical OutputStage does not apply its HF
+    // coefficient, so leakage-inductance loss is done here with a dedicated
+    // one-pole (19 kHz, raised a little under no drive).
+    analogL_.prepare (sr_, 4.0f, 19000.0f);
+    analogR_.prepare (sr_, 4.0f, 19000.0f);
+    analogL_.setNoise (-101.0f, -117.0f);
+    analogR_.setNoise (-101.0f, -117.0f);
+    analogL_.noise.seed (0x51ED2701u);
+    analogR_.noise.seed (0x1B39A7D5u);
+    hfLossCoef_ = 1.0f - std::exp (-2.0f * std::numbers::pi_v<float> * 19000.0f
+                                   / std::max (8000.0f, sr_));
+    hfLossCoef_ = std::clamp (hfLossCoef_, 0.05f, 0.95f);
+
     // Filters
     preEmphL_.setHiShelf(4000.0f, 3.0f, sr_);
     preEmphR_.setHiShelf(4000.0f, 3.0f, sr_);
@@ -60,6 +73,13 @@ void FxRack::prepare(float sampleRate) noexcept {
 void FxRack::reset() noexcept {
     inDcL_.reset(); inDcR_.reset();
     outDcL_.reset(); outDcR_.reset();
+
+    analogL_.dcX = analogL_.dcY = 0.0f;
+    analogR_.dcX = analogR_.dcY = 0.0f;
+    analogL_.flux = analogR_.flux = 0.0f;
+    analogL_.hfZ = analogR_.hfZ = 0.0f;
+    analogL_.humPhase = analogR_.humPhase = 0.0f;
+    hfLossL_ = hfLossR_ = 0.0f;
     if (!chorusBufferL_.empty()) {
         std::fill(chorusBufferL_.begin(), chorusBufferL_.end(), 0.0f);
         std::fill(chorusBufferR_.begin(), chorusBufferR_.end(), 0.0f);
@@ -142,6 +162,10 @@ void FxRack::process(float* L, float* R, int numFrames,
     const float driveNorm = (drive > 1e-4f) ? 1.0f / std::tanh (drive) : 1.0f;
     const float dtLfo = (chorusRate_ * 2.0f * std::numbers::pi_v<float>) / sr_;
     const size_t delaySamples = std::clamp(static_cast<size_t>(delayTimeSec_ * sr_), size_t(1), kDelayBufferSize - 1);
+
+    // Louder patches push the output transformer core harder, as they would in
+    // hardware. This uses the existing master and saturation controls only.
+    outDrive_ = std::clamp (0.10f + 0.30f * masterGain + 0.20f * satAmt, 0.0f, 1.0f);
 
     for (int i = 0; i < numFrames; ++i) {
         float l = inDcL_.process (L[i]);
@@ -262,7 +286,7 @@ void FxRack::process(float* L, float* R, int numFrames,
         }
 
         // -------------------------------------------------------------------
-        //  5. Master Gain & Soft Peak Limiter Protection
+        //  5. Master gain & soft knee protection
         // -------------------------------------------------------------------
         l *= masterGain;
         r *= masterGain;
@@ -276,6 +300,22 @@ void FxRack::process(float* L, float* R, int numFrames,
         };
         l = kneeClip(l);
         r = kneeClip(r);
+
+        // -------------------------------------------------------------------
+        //  6. Master analog output stage
+        //
+        //  Coupling cap (no standing DC into the transformer), core
+        //  saturation with LF weight, leakage-inductance HF loss, hiss, mains
+        //  hum, and clipping at the rails (+/-1). The stage is what makes the
+        //  master bus behave like an output transformer instead of a limiter.
+        // -------------------------------------------------------------------
+        l = analogL_.process (l, outDrive_, sr_);
+        r = analogR_.process (r, outDrive_, sr_);
+
+        hfLossL_ += hfLossCoef_ * (l - hfLossL_);
+        hfLossR_ += hfLossCoef_ * (r - hfLossR_);
+        l = hfLossL_;
+        r = hfLossR_;
 
         L[i] = outDcL_.process (l);
         R[i] = outDcR_.process (r);

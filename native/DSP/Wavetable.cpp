@@ -51,7 +51,8 @@ void Wavetable::applyHalfBandFir(const float* src, int srcLen,
             acc += kFir[tap] * src[idx];
         }
 
-        dst[out] = acc;
+        // Normalise the kernel's 1.5 passband gain back to unity (see header).
+        dst[out] = acc / kFirDcGain;
     }
 }
 

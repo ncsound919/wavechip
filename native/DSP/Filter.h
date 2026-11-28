@@ -4,12 +4,14 @@
 //  VectorWaves — Filter (module M1)
 //  Pure C++20, header-only. No JUCE, no allocation.
 //
-//  Module: Filter — one-pole filters.
-//    OnePoleLP     — classic one-pole low-pass: y += a*(x - y)
+//  Module: Filter — one-pole and one two-pole filters.
+//    OnePoleLP      — classic one-pole low-pass: y += a*(x - y)
 //    OnePoleHiShelf — high-shelf for analog saturation coloring
+//    TwoPoleFilter  — TPT state-variable low-pass (voice-board filter)
 //
-//  Coefficient rule: setCoeff() / setHiShelf() must be called at CONTROL RATE
-//  only (every kControlPeriod samples), never inside the sample loop.
+//  Coefficient rule: setCoeff() / setHiShelf() / TwoPoleFilter::setCoeff()
+//  must be called at CONTROL RATE only (every kControlPeriod samples), never
+//  inside the sample loop.
 // ============================================================================
 
 #include <algorithm>
@@ -81,6 +83,64 @@ private:
     float a_    = 1.0f;  // LP coeff
     float gain_ = 1.0f;  // linear shelf gain
     float lpY_  = 0.0f;  // LP state
+};
+
+// ---------------------------------------------------------------------------
+//  TwoPoleFilter — TPT (zero-delay-feedback) state-variable low-pass.
+//
+//  The M0 voice used a one-pole LPF, which has no feedback path and therefore
+//  no resonance: there is nothing for component tolerance or a thermal cutoff
+//  offset to act on, and the voice could only sound like a table lookup
+//  followed by a gentle smoothing. This is the same topology ChipCore already
+//  uses for the chip filter (stable for any g > 0), with Q held low so the
+//  voice filter is a filter, not an oscillator.
+//
+//  resonance 0..1 maps to damping k = 2 .. 0.15 (Q 0.5 .. 3.3). The voice
+//  board runs at a fixed, mild Q; tolerance trims it per unit.
+//
+//  Bilinear-transform coefficients are exact at any host rate and the topology
+//  is unconditionally stable, so 44.1/48/96/192 kHz all behave.
+// ---------------------------------------------------------------------------
+class TwoPoleFilter {
+public:
+    TwoPoleFilter() = default;
+
+    void setCoeff(float fc, float resonance, float sr) noexcept {
+        const float nyquistLimit = sr * 0.45f;
+        const float f = std::max(10.0f, std::min(fc, nyquistLimit));
+        g_  = std::tan(static_cast<float>(std::numbers::pi_v<float>) * f / std::max(8000.0f, sr));
+        const float res = std::max(0.0f, std::min(resonance, 1.0f));
+        k_  = 2.0f - 1.85f * res;
+        a1_ = 1.0f / (1.0f + g_ * (g_ + k_));
+        a2_ = g_ * a1_;
+    }
+
+    [[nodiscard]] inline float process(float x) noexcept {
+        const float v3 = x - ic2_;
+        const float v1 = a1_ * ic1_ + a2_ * v3;
+        const float v2 = ic2_ + g_ * v1;
+        ic1_ = 2.0f * v1 - ic1_;
+        ic2_ = 2.0f * v2 - ic2_;
+
+        // Denormal guard: the integrator states decay toward zero forever and
+        // a long release leaves them in the subnormal range.
+        if (std::abs(ic1_) < 1.0e-20f) ic1_ = 0.0f;
+        if (std::abs(ic2_) < 1.0e-20f) ic2_ = 0.0f;
+        return v2;
+    }
+
+    void reset() noexcept { ic1_ = ic2_ = 0.0f; }
+
+    [[nodiscard]] float coeffG() const noexcept { return g_; }
+    [[nodiscard]] float damping() const noexcept { return k_; }
+
+private:
+    float g_  { 0.1f };    // tan(pi * fc / fs)
+    float k_  { 2.0f };    // 2R damping
+    float a1_ { 0.1f };
+    float a2_ { 0.01f };
+    float ic1_ { 0.0f };   // integrator state 1 (bandpass)
+    float ic2_ { 0.0f };   // integrator state 2 (lowpass)
 };
 
 } // namespace VectorWaves

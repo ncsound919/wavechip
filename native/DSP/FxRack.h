@@ -10,11 +10,14 @@
 //    3. Tape Delay: Ping-pong tape delay with tape saturation and high-frequency damping
 //    4. Plate Reverb: Schroeder-Moorer algorithmic diffuser with 4 comb filters and
 //       2 all-pass stages
-//    5. Master Gain & Soft Peak Limiter
+//    5. Master analog output stage: coupling caps, transformer core with LF
+//       weight, leakage-inductance HF loss, hiss, mains hum, rails
+//    6. Master Gain & Soft Peak Limiter
 // ============================================================================
 
 #include "DcBlocker.h"
 #include "Filter.h"
+#include "AnalogCore.hpp"
 #include <array>
 #include <vector>
 #include <cmath>
@@ -129,6 +132,16 @@ private:
     // in: keeps DC out of the delay/reverb feedback tanks (comb DC gain is
     // 1/(1-feedback) ~ 4.5x). out: final safety net before the host sees it.
     DcBlocker inDcL_, inDcR_, outDcL_, outDcR_;
+
+    // --- Master analog output stage ---
+    // The transformer is the "weight" of a classic synth: coupling caps strip
+    // DC, the core saturates first at low frequency, leakage inductance eats a
+    // little top end, and the stage carries its own hiss and mains hum.
+    analog::OutputStage analogL_, analogR_;
+    float  hfLossCoef_ { 0.5f };
+    float  hfLossL_ { 0.0f };
+    float  hfLossR_ { 0.0f };
+    float  outDrive_ { 0.1f };
 
     // Helpers
     static float normToLogHz(float norm, float sr) noexcept;

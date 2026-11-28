@@ -63,6 +63,17 @@ private:
          0.1091946f, 0.0f, -0.0295875f, 0.0f,  0.0048437f
     };
 
+    // Passband (DC) gain of the kernel above. It is 1.5, not 1.0: without
+    // normalising, every decimation level multiplied the table by 1.5, so a
+    // note on mip 4 was 5x too loud. build() divides it back out so each mip
+    // has unity gain and changing the mip (i.e. the note) does not change the
+    // level.
+    static constexpr float kFirDcGain = []() constexpr {
+        float s = 0.0f;
+        for (int i = 0; i < kFirTaps; ++i) s += kFir[i];
+        return s;
+    }();
+
     using SlotStorage = std::array<float, kBaseTableSize * 2 - 2>;
 
     SlotStorage slots_[2]{};

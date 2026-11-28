@@ -1,16 +1,18 @@
-#pragma once
+﻿#pragma once
 
 // ============================================================================
-//  VectorWaves — WavetableVoice (M0)
+//  VectorWaves â€” WavetableVoice (M0)
 //  Pure C++20. No JUCE in this header.
 //
-//  Owns: Wavetable, Envelope, Filter, DriftState.
+//  Owns: Wavetable, Envelope, Filter, DriftState + the analog character layer
+//  (component tolerance, power-supply sag, exponential VCA, output amplifier).
 //  The render loop is allocation-free and I/O-free.
 //
 //  Control-rate boundary: every kControlPeriod (64) samples.
 //    - LPF coefficient update
 //    - Drift oscillator advance
 //    - ADSR coefficient update if params changed
+//    - Power-supply sag tick (pitch / cutoff / gain)
 // ============================================================================
 
 #include "Wavetable.h"
@@ -18,6 +20,7 @@
 #include "Filter.h"
 #include "DriftState.h"
 #include "Parameters.h"
+#include "AnalogCore.hpp"   // shared analog-circuit character primitives
 
 #include <atomic>
 #include <cmath>
@@ -46,7 +49,7 @@ public:
     void prepare(double sampleRate) noexcept;
 
     // -----------------------------------------------------------------------
-    //  MIDI triggers — real-time safe (no allocation, no I/O).
+    //  MIDI triggers â€” real-time safe (no allocation, no I/O).
     // -----------------------------------------------------------------------
 
     /// Start a new note. midiNote in [0,127], velocity in [0,1].
@@ -64,9 +67,24 @@ public:
         filter_.reset();
         phase_ = 0.0;
         phaseInc_ = 0.0;
+        vca_.reset();
+        psu_.reset();
+        rail_ = 1.0f;
+        attackRamp_ = 0.0f;
+        slewZ_ = 0.0f;
+        servoZ_ = 0.0f;
+        resetOutputStage();
     }
 
-    /// Set pitch bend in range [-1.0, 1.0] (maps to ±200 cents)
+    // -----------------------------------------------------------------------
+    //  Diagnostics (non-ABI; used by the native character tests)
+    // -----------------------------------------------------------------------
+    [[nodiscard]] float lastCutoffHz() const noexcept { return lastCutoff_; }
+    [[nodiscard]] float lastRail()     const noexcept { return rail_; }
+    [[nodiscard]] float lastResonance() const noexcept { return lastRes_; }
+    [[nodiscard]] const analog::Tolerance& tolerance() const noexcept { return tol_; }
+
+    /// Set pitch bend in range [-1.0, 1.0] (maps to Â±200 cents)
     void setPitchBend(float bend) noexcept {
         pitchBendCents_.store(bend * 200.0f, std::memory_order_relaxed);
     }
@@ -77,14 +95,14 @@ public:
     }
 
     // -----------------------------------------------------------------------
-    //  Parameter update — real-time safe.
+    //  Parameter update â€” real-time safe.
     //  id  : one of VectorWaves::ParamId (0-11)
     //  value : plain-unit value (NOT normalised)
     // -----------------------------------------------------------------------
     void setParam(int id, float value) noexcept;
 
     // -----------------------------------------------------------------------
-    //  process — the render loop.
+    //  process â€” the render loop.
     //  Writes numFrames of stereo output to outL / outR.
     //  Accumulates (+=) so the caller can zero buffers and mix voices.
     //  ZERO allocation. ZERO I/O.
@@ -92,7 +110,7 @@ public:
     void process(float* outL, float* outR, int numFrames) noexcept;
 
     // -----------------------------------------------------------------------
-    //  loadTable — called from the message thread / JUCE background thread.
+    //  loadTable â€” called from the message thread / JUCE background thread.
     //  Builds the mip pyramid for `cycle2048` and atomically publishes it.
     //  MUST NOT be called from the render callback.
     // -----------------------------------------------------------------------
@@ -122,13 +140,54 @@ private:
 
     void applyControlRate() noexcept;
 
+    /// Zero the analog output stage without touching its prepared coefficients.
+    void resetOutputStage() noexcept;
+
+    /// Seed the per-voice component-tolerance personality.
+    void seedTolerance() noexcept;
+
     // -----------------------------------------------------------------------
     //  DSP modules (owned, no heap)
     // -----------------------------------------------------------------------
-    Wavetable   mipMap_;   // M1: wavetable storage + mip pyramid
-    AdsrEnvelope adsr_;    // M1: ADSR state machine
-    OnePoleLP   filter_;   // M1: LPF
-    DriftState  drift_;    // M1: seeded drift
+    Wavetable      mipMap_;   // M1: wavetable storage + mip pyramid
+    AdsrEnvelope   adsr_;     // M1: ADSR state machine
+    TwoPoleFilter  filter_;   // M1: 2-pole voice filter (resonance tap)
+    DriftState     drift_;    // M1: seeded drift
+
+    // ---- analog voice hardware ----
+    // Component spread: every voice is the same board with parts that are a
+    // few percent apart. Seeded per voice and scaled by drift * spread.
+    analog::Tolerance    tol_;
+    float                levelTrim_ { 1.0f };  // tol.levelPct
+    float                envTrim_   { 1.0f };  // tol.envPct
+    float                panTrimL_  { 1.0f };  // 1 +/- tol.panOffset
+    float                panTrimR_  { 1.0f };
+
+    // Shared supply: envelope current sags the rail and the whole voice
+    // follows it down (pitch flat, cutoff dark, gain compressed).
+    analog::PowerSupply  psu_;
+    float                rail_ { 1.0f };
+
+    // Exponential VCA in place of linear "env * sample".
+    analog::AnalogVca    vca_;
+    float                attackRamp_ { 0.0f }; // linear CV ramp during attack
+    float                attackStep_ { 0.0f }; // 1 / (attack samples)
+
+    // Voice-bus output amplifier: coupling cap, transformer core, hiss.
+    analog::OutputStage  outStage_;
+
+    // Non-ideal table playback: finite edge response + DC servo on the
+    // interpolated sample, so the table never reads as a static lookup.
+    float                slewZ_ { 0.0f };
+    float                servoZ_ { 0.0f };
+    float                edgeCoef_ { 1.0f };   // one-pole edge response
+    float                servoCoef_ { 0.0f };  // table DC servo
+
+    // Control-rate results (read per sample, never recomputed there).
+    float                lastCutoff_ { 20000.0f };
+    float                lastRes_ { 0.0f };
+    float                voiceDrive_ { 0.1f };
+    float                railGain_ { 1.0f };
 
     // -----------------------------------------------------------------------
     //  Render state (audio thread only)
