@@ -78,9 +78,34 @@ void ChipCore::noteOn(int midiNote, float velocity) noexcept {
     velocity_    = std::clamp(velocity, 0.0f, 1.0f);
 
     const int activeCount = std::clamp(rackInstances_, 1, 8);
+
+    // Unit-to-unit variation. Drift 0 keeps the rack matched (useful when the
+    // chip is layered with the wavetable voice); anything above it seeds each
+    // slot with its own tuning error, level trim and envelope timing, because
+    // the rack is a set of separate dies, not copies of one.
+    const float spread = std::clamp(driftAmount_ * driftSpread_, 0.0f, 1.0f);
+    const uint32_t base = static_cast<uint32_t>(currentNote_ + 1) * 2654435761u + 0x9E3779B9u;
+
     for (int i = 0; i < activeCount; ++i) {
         auto& v = voices_[static_cast<size_t>(i)];
         v.envStage = VoiceSlot::EnvStage::Attack;
+
+        const uint32_t slotSeed = base ^ (static_cast<uint32_t>(i + 1) * 0x85EBCA6Bu);
+        v.slotRng.seed(slotSeed);
+
+        // Thermal/slow wander. Chips run warm; a slot's period is its own.
+        v.drift.prepare(static_cast<float>(sampleRate_),
+                        0.7f + 0.9f * v.slotRng.next01(),
+                        v.slotRng);
+
+        const auto tol = analog::Tolerance::forVoice(slotSeed, spread);
+        v.pitchCents = tol.pitchCents * 0.75f;          // oscillator tuning error
+        v.levelTrim  = std::clamp(tol.levelPct, 0.9f, 1.1f);
+        v.envTrim    = std::clamp(tol.envPct, 0.85f, 1.15f);
+
+        // Free-running phase: a chip oscillator is never waiting at zero.
+        v.phase24 = static_cast<uint32_t>(v.slotRng.next01() * 16777216.0f);
+        v.ramPhase = v.slotRng.next01();
     }
 }
 
@@ -174,6 +199,11 @@ void ChipCore::setParam(int id, float value) noexcept {
         case kChipWaveRamLen:      waveRamLength_   = std::clamp(static_cast<int>(value), 16, 128); break;
         case kChipPwmRate:         pwmRate_         = std::clamp(value, 0.0f, 1.0f); break;
         case kChipPwmDepth:        pwmDepth_        = std::clamp(value, 0.0f, 1.0f); break;
+        // Drift controls are shared with the wavetable voice: they decide how
+        // far the rack's dies are from each other and how much they wander.
+        case kDriftAmount:         driftAmount_     = std::clamp(value, 0.0f, 1.0f); break;
+        case kDriftSpread:         driftSpread_     = std::clamp(value, 0.0f, 1.0f); break;
+        case kDriftRate:           driftRate_       = std::clamp(value, 0.0f, 1.0f); break;
         default: break;
     }
 }
@@ -187,6 +217,10 @@ double ChipCore::getSlotFrequency(int slotIdx) const noexcept {
         const double normSlot = (2.0 * slotIdx / (rackInstances_ - 1)) - 1.0;
         detuneCents = normSlot * 12.0;
     }
+
+    // Per-slot tuning error + slow thermal wander.
+    const auto& slot = voices_[static_cast<size_t>(std::clamp(slotIdx, 0, 7))];
+    detuneCents += slot.pitchCents + slot.driftCents;
 
     const double continuousHz = 440.0 * std::pow(2.0, (baseMidi - 69.0 + detuneCents / 100.0) / 12.0);
 
@@ -462,7 +496,7 @@ void ChipCore::processEnvelope(VoiceSlot& voice) noexcept {
 
     switch (voice.envStage) {
         case VoiceSlot::EnvStage::Attack: {
-            const float rate = 1.0f / std::max(0.001f, attack_);
+            const float rate = 1.0f / std::max(0.001f, attack_ * voice.envTrim);
             voice.envLevel += rate * dt;
             if (voice.envLevel >= 1.0f) {
                 voice.envLevel = 1.0f;
@@ -471,7 +505,7 @@ void ChipCore::processEnvelope(VoiceSlot& voice) noexcept {
             break;
         }
         case VoiceSlot::EnvStage::Decay: {
-            const float rate = (1.0f - sustain_) / std::max(0.001f, decay_);
+            const float rate = (1.0f - sustain_) / std::max(0.001f, decay_ * voice.envTrim);
             voice.envLevel -= rate * dt;
             if (voice.envLevel <= sustain_) {
                 voice.envLevel = sustain_;
@@ -486,7 +520,7 @@ void ChipCore::processEnvelope(VoiceSlot& voice) noexcept {
         case VoiceSlot::EnvStage::Release: {
             // FIX: use voice.envLevel (not sustain_) so release time is constant
             // regardless of whether note-off happened during Decay or Sustain.
-            const float rate = voice.envLevel / std::max(0.001f, release_);
+            const float rate = voice.envLevel / std::max(0.001f, release_ * voice.envTrim);
             voice.envLevel -= rate * dt;
             if (voice.envLevel <= 0.0f) {
                 voice.envLevel = 0.0f;
@@ -503,6 +537,17 @@ void ChipCore::processEnvelope(VoiceSlot& voice) noexcept {
 // ---------------------------------------------------------------------------
 //  Main Render Loop
 // ---------------------------------------------------------------------------
+void ChipCore::tickDrift() noexcept {
+    const int activeCount = std::clamp(rackInstances_, 1, 8);
+    // A chip's thermal wander is a fraction of a cent; the control scales how
+    // much of it the user wants to hear.
+    const float depth = 2.5f * std::clamp(driftAmount_, 0.0f, 1.0f);
+    for (int i = 0; i < activeCount; ++i) {
+        auto& v = voices_[static_cast<size_t>(i)];
+        v.driftCents = depth * v.drift.tick(v.slotRng);
+    }
+}
+
 void ChipCore::process(float* outL, float* outR, int numFrames) noexcept {
     if (!outL && !outR) return;
 
@@ -520,6 +565,13 @@ void ChipCore::process(float* outL, float* outR, int numFrames) noexcept {
     const float dtPwm = (0.1f + pwmRate_ * 7.9f) * 2.0f * std::numbers::pi_v<float> / static_cast<float>(sampleRate_);
 
     for (int frame = 0; frame < numFrames; ++frame) {
+        // Control-rate thermal wander (64-sample grid, independent of block size).
+        if ((driftCounter_++ & 63) == 0) {
+            tickDrift();
+            for (int i = 0; i < activeCount; ++i)
+                slotFreqs[i] = getSlotFrequency(i);
+        }
+
         // Step PWM LFO
         pwmLfoPhase_ += dtPwm;
         if (pwmLfoPhase_ >= 2.0f * std::numbers::pi_v<float>)
@@ -565,7 +617,7 @@ void ChipCore::process(float* outL, float* outR, int numFrames) noexcept {
                                          : kAyDacTable[static_cast<size_t>(idx)];
             }
 
-            const float slotSig = filtered * envLvl * velocity_;
+            const float slotSig = filtered * envLvl * velocity_ * voice.levelTrim;
 
             float panL = 0.707f;
             float panR = 0.707f;

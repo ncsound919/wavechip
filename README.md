@@ -29,7 +29,7 @@ WebView2 SDK; see `native/CMakeLists.txt`.
 | `native/DSP/DriftState.h` | Seeded LCG drift (pitch/filter/level), warmup |
 | `native/DSP/Filter.h` | One-pole LP + high-shelf |
 | `native/DSP/WavetableVoice.*` | Voice = Wavetable + Envelope + Filter + DriftState |
-| `native/DSP/ChipCore.*` | SID/PSG/FM/Wave-RAM core |
+| `native/DSP/ChipCore.*` | SID/PSG/FM/Wave-RAM core; each rack slot is a separate die (own tuning error, level, envelope timing, thermal wander) seeded from DRIFT |
 | `native/DSP/FuseEngine.h` | Chipify, chip↔wave cross-modulation |
 | `native/DSP/VectorMixer.h` | Bilinear 4-quadrant vector blend |
 | `native/DSP/FxRack.*` | Saturation, chorus, tape delay, plate reverb |

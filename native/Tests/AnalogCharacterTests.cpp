@@ -1,17 +1,17 @@
-// ============================================================================
-//  VectorChip — Analog character & stability tests
+﻿// ============================================================================
+//  VectorChip â€” Analog character & stability tests
 //  (native/Tests/AnalogCharacterTests.cpp)
 //
 //  Proves the analog character layer actually behaves like the mechanisms it
 //  models instead of being a single tanh():
 //
-//    1. Component tolerance — deterministic per seed, matched at drift 0,
+//    1. Component tolerance â€” deterministic per seed, matched at drift 0,
 //       different personalities across seeds, bit-identical replay.
-//    2. Power-supply sag — a loud voice pulls the rail down and it recovers,
+//    2. Power-supply sag â€” a loud voice pulls the rail down and it recovers,
 //       feeding pitch / cutoff / gain.
-//    3. Exponential VCA — the dB law (-60 dB at CV 0, 0 dB at CV 1), monotonic,
+//    3. Exponential VCA â€” the dB law (-60 dB at CV 0, 0 dB at CV 1), monotonic,
 //       and a linear attack CV ramp into the VCA.
-//    4. Output stage — bounded to the +/-1 rails, DC blocked, LF core weight.
+//    4. Output stage â€” bounded to the +/-1 rails, DC blocked, LF core weight.
 //    5. Ladder + voice stability at 44.1 / 48 / 96 / 192 kHz.
 //    6. A 10 s finite soak through the whole voice + master chain.
 //
@@ -29,6 +29,7 @@
 #include "../DSP/AnalogCore.hpp"
 #include "../DSP/Parameters.h"
 #include "../DSP/WavetableVoice.h"
+#include "../DSP/ChipCore.h"
 #include "../DSP/FxRack.h"
 
 #include <algorithm>
@@ -536,6 +537,65 @@ int testTenSecondSoak() {
     return check.failures;
 }
 
+[[maybe_unused]] int testChipSlotPersonality() {
+    Check check;
+
+    auto render = [](float driftAmount) {
+        VectorWaves::ChipCore core;
+        core.prepare(48000.0);
+        core.setParam(VectorWaves::kChipFamily, 1.0f);          // PSG: deterministic squares
+        core.setParam(VectorWaves::kChipVariant, 0.0f);
+        core.setParam(VectorWaves::kChipRackInstances, 4.0f);
+        core.setParam(VectorWaves::kChipWavePulse, 1.0f);
+        core.setParam(VectorWaves::kChipAuthenticTuning, 1.0f);
+        core.setParam(VectorWaves::kDriftAmount, driftAmount);
+        core.setParam(VectorWaves::kDriftSpread, 1.0f);
+        core.setParam(VectorWaves::kChipAttack, 0.005f);
+        core.setParam(VectorWaves::kChipSustain, 1.0f);
+        core.noteOn(60, 0.9f);
+
+        std::vector<float> l(48000, 0.0f), r(48000, 0.0f);
+        core.process(l.data(), r.data(), static_cast<int>(l.size()));
+        return l;
+    };
+
+    const auto matched  = render(0.0f);
+    const auto matched2 = render(0.0f);
+    const auto spread   = render(1.0f);
+    const auto spread2  = render(1.0f);
+
+    // Deterministic for a fixed configuration (same seed => same performance).
+    bool matchedSame = true, spreadSame = true;
+    for (std::size_t i = 0; i < matched.size(); ++i) {
+        if (matched[i] != matched2[i]) matchedSame = false;
+        if (spread[i] != spread2[i])   spreadSame = false;
+    }
+    check(matchedSame, "drift 0: a fixed configuration renders bit-identically");
+    check(spreadSame,  "drift 1: a fixed configuration renders bit-identically");
+
+    // Drift must actually change the rack: separate dies are not copies.
+    double diff = 0.0;
+    for (std::size_t i = 0; i < matched.size(); ++i)
+        diff += std::fabs(static_cast<double>(spread[i]) - matched[i]);
+    diff /= static_cast<double>(matched.size());
+    check(diff > 1e-5, "drift 1: the rack differs from the matched rack");
+
+    // Bounded and finite.
+    bool finite = true;
+    float peak = 0.0f;
+    for (float x : spread) {
+        if (!std::isfinite(x)) finite = false;
+        peak = std::max(peak, std::fabs(x));
+    }
+    check(finite, "chip rack output is finite");
+    // ChipCore is pre-master: the plugin's output stage owns the ±1 rails. The
+    // rack itself only has to be bounded and audible.
+    check(peak < 4.0f, "chip rack output is bounded (master stage owns the rails)");
+    check(peak > 0.01f, "chip rack output is audible");
+
+    return check.failures;
+}
+
 [[maybe_unused]] int runAll() {
     int failures = 0;
     std::printf("Analog character tests\n");
@@ -551,6 +611,9 @@ int testTenSecondSoak() {
     std::printf("  multi-rate stability: %s\n", f == 0 ? "ok" : "see failures");
     failures += f; f = testTenSecondSoak();
     std::printf("  ten second soak: %s\n", f == 0 ? "ok" : "see failures");
+    failures += f;
+    f = testChipSlotPersonality();
+    std::printf("  chip rack slot personality: %s\n", f == 0 ? "ok" : "see failures");
     failures += f;
     return failures;
 }
@@ -577,7 +640,7 @@ int main() {
 
 class AnalogCharacterTest final : public juce::UnitTest {
 public:
-    AnalogCharacterTest() : juce::UnitTest("Analog — tolerance, sag, VCA, rails, soak") {}
+    AnalogCharacterTest() : juce::UnitTest("Analog â€” tolerance, sag, VCA, rails, soak") {}
 
     void runTest() override {
         beginTest("tolerance determinism");
@@ -597,6 +660,9 @@ public:
 
         beginTest("ten second full-chain soak");
         expect(testTenSecondSoak() == 0, "10 s soak must stay finite");
+
+        beginTest("chip rack slot personality");
+        expect(testChipSlotPersonality() == 0, "chip slots must be deterministic and differ when drift is on");
     }
 };
 

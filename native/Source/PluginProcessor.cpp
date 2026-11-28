@@ -549,6 +549,12 @@ void VectorChipProcessor::syncParamsToVoice() noexcept
     chipCore.setParam (VectorWaves::kChipPwmRate,         *apvts.getRawParameterValue ("chipPwmRate"));
     chipCore.setParam (VectorWaves::kChipPwmDepth,        *apvts.getRawParameterValue ("chipPwmDepth"));
 
+    // The rack's dies are not identical: share the drift controls with ChipCore
+    // so "drift" means the same thing in both engines.
+    chipCore.setParam (VectorWaves::kDriftAmount,         *apvts.getRawParameterValue ("driftAmount"));
+    chipCore.setParam (VectorWaves::kDriftSpread,         *apvts.getRawParameterValue ("driftSpread"));
+    chipCore.setParam (VectorWaves::kDriftRate,           *apvts.getRawParameterValue ("driftRate"));
+
     // Fuse Matrix
     const bool chipifyOn    = *apvts.getRawParameterValue ("chipifyEnabled") >= 0.5f;
     const int  chipifyBits  = static_cast<int> (*apvts.getRawParameterValue ("chipifyBits"));

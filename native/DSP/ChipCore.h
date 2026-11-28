@@ -19,6 +19,7 @@
 // ============================================================================
 
 #include "DcBlocker.h"
+#include "AnalogCore.hpp"
 #include "Parameters.h"
 #include <array>
 #include <cmath>
@@ -101,6 +102,12 @@ private:
     float  pwmDepth_        { 0.0f };
     float  pwmLfoPhase_     { 0.0f };
 
+    // Drift controls shared with the wavetable voice (see Parameters.h).
+    float  driftAmount_     { 0.0f };   // 0 = matched chips
+    float  driftSpread_     { 0.5f };   // unit-to-unit spread
+    float  driftRate_       { 0.35f };  // wander speed
+    int    driftCounter_    { 0 };      // control-rate divider
+
     // 128-byte Wave RAM (supports 16..128 samples)
     std::array<uint8_t, 128> waveRam_ {};
 
@@ -131,6 +138,19 @@ private:
 
         enum class EnvStage { Idle, Attack, Decay, Sustain, Release } envStage { EnvStage::Idle };
         float envLevel       { 0.0f };
+
+        // --- Unit-to-unit variation -------------------------------------
+        // Every chip instance (SID oscillator, AY tone channel, FM operator
+        // bank) is a separate silicon die area: each has its own tuning error,
+        // level trim, envelope timing and slow thermal wander. The rack is a
+        // set of real chips, not eight copies of one. Seeded per slot at
+        // note-on, scaled by the DRIFT controls; drift 0 = matched chips.
+        float pitchCents { 0.0f };
+        float levelTrim  { 1.0f };
+        float envTrim    { 1.0f };
+        float driftCents { 0.0f };
+        analog::ThermalDrift drift;
+        analog::Rng slotRng { 0x2545F491u };
     };
 
     std::array<VoiceSlot, 8> voices_;
@@ -158,6 +178,11 @@ private:
     float noisePeriodF_ { 8.0f };
 
     [[nodiscard]] double getSlotFrequency(int slotIdx) const noexcept;
+
+    // Advances the per-slot thermal wander. Called at control rate from
+    // process(); no allocation, no transcendentals beyond one exp inside
+    // ThermalDrift.
+    void tickDrift() noexcept;
 
     float renderSidVoice(VoiceSlot& voice, double freqHz, float activePw) noexcept;
     float renderPsgVoice(VoiceSlot& voice, double freqHz) noexcept;
