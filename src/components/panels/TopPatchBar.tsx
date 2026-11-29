@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, SlidersHorizontal, Dices, Undo2, Cable } fro
 import { CpuTier, MilestoneScope, SynthPatchState, TransportMode } from '../../types/synth';
 import { FACTORY_PRESETS, QUICK_STARTERS } from '../../data/presets';
 import { SegmentedToggle } from '../controls/SegmentedToggle';
+import logo from '../../assets/logo.png';
 
 interface TopPatchBarProps {
   state: SynthPatchState;
@@ -81,6 +82,13 @@ export const TopPatchBar: React.FC<TopPatchBarProps> = ({
     <header className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#1d2f5a] bg-[#0a1228]">
       {/* Zone 1: Digital 80s Wordmark + A/B Compare */}
       <div className="flex items-center gap-3 shrink-0">
+        <img
+          src={logo}
+          alt=""
+          aria-hidden="true"
+          className="h-8 w-8 shrink-0 rounded-[5px] object-cover"
+          style={{ mixBlendMode: 'screen', filter: 'drop-shadow(0 0 7px rgba(94,234,212,0.35))' }}
+        />
         <span className="font-display text-xl font-extrabold tracking-[0.12em] whitespace-nowrap">
           <span className="text-[#5eead4] glow-teal">Wave</span>
           <span className="text-[#74ff57] glow-neon">Chip</span>
