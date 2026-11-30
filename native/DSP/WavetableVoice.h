@@ -73,6 +73,8 @@ public:
         attackRamp_ = 0.0f;
         slewZ_ = 0.0f;
         servoZ_ = 0.0f;
+        for (float& s : stereoDelayBuf_) s = 0.0f;
+        stereoDelayIdx_ = 0;
         resetOutputStage();
     }
 
@@ -202,9 +204,11 @@ private:
     float  levelMod_    = 0.0f;     // drift level mod (+/-0.1 at full amount)
     uint32_t lastSeed_  = 0xFFFFFFFFu; // drift seed dedupe (setParam is per-block)
 
-    // Haas-effect stereo widener state (R channel gets a 7-sample delay)
-    float stereoDelayBuf_[7] = {};
-    int   stereoDelayIdx_    = 0;
+    // Haas-effect stereo widener state (SR-aware, ~0.16 ms for stable width).
+    static constexpr int kStereoDelayMax = 32;
+    float stereoDelayBuf_[kStereoDelayMax] = {};
+    int   stereoDelayIdx_  = 0;
+    int   stereoDelaySamp_ = 7;
 
     // -----------------------------------------------------------------------
     //  Params (written by setParam, read at control-rate boundary)

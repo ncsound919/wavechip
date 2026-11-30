@@ -90,6 +90,10 @@ void WavetableVoice::prepare(double sampleRate) noexcept {
     controlCount_ = 0;
     phase_        = 0.0;
     phaseInc_     = 0.0;
+
+    stereoDelaySamp_ = std::clamp((int)std::lround(sr_ * 0.00016), 1, kStereoDelayMax - 1);
+    std::fill(std::begin(stereoDelayBuf_), std::end(stereoDelayBuf_), 0.0f);
+    stereoDelayIdx_ = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -347,14 +351,11 @@ void WavetableVoice::process(float* outL, float* outR, int numFrames) noexcept {
         // all inside analog::OutputStage.
         out = outStage_.process(out, voiceDrive_, sr);
 
-        // Stereo widening: R gets a 7-sample Haas delay (~0.16 ms @ 44.1 kHz).
-        // Read before writing so the delay really is 7 samples (it used to read the
-        // just-advanced slot, which delivered only 6). The amplifier stage above
-        // is mono, so the two channels stay exactly correlated (plus the L/R
-        // board trim that drift introduces).
+            // Stereo widening: SR-aware Haas delay (~0.16 ms) for consistent width.
+        // Read before writing so the delay is exactly stereoDelaySamp_ samples.
         const float delayedR = stereoDelayBuf_[stereoDelayIdx_];
         stereoDelayBuf_[stereoDelayIdx_] = out;
-        stereoDelayIdx_ = (stereoDelayIdx_ + 1) % 7;
+        stereoDelayIdx_ = (stereoDelayIdx_ + 1) % stereoDelaySamp_;
         outL[i] += out * panTrimL_;
         outR[i] += delayedR * panTrimR_;
     }

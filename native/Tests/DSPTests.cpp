@@ -626,7 +626,7 @@ public:
         expect (std::abs (lowCross - highCross) < std::max (lowCross, highCross) / 3,
                 "noise spectrum must not follow the note pitch");
 
-        beginTest ("Voice stereo widener delivers a 7-sample delay");
+        beginTest ("Voice stereo widener delivers an SR-aware Haas delay");
 
         VectorWaves::WavetableVoice voice;
         voice.prepare (sampleRate);
@@ -649,11 +649,12 @@ public:
         std::vector<float> l (4096), r (4096);
         voice.process (l.data(), r.data(), 4096);
 
+        const int expectedDelay = std::clamp ((int) std::lround (sampleRate * 0.00016), 1, 31);
         bool delayed = true;
         for (std::size_t i = 32; i < l.size(); ++i)
-            if (std::abs (r[i] - l[i - 7]) > 1.0e-6f) { delayed = false; break; }
+            if (std::abs (r[i] - l[static_cast<std::size_t> ((int) i - expectedDelay)]) > 1.0e-6f) { delayed = false; break; }
 
-        expect (delayed, "right channel should be the left channel delayed by 7 samples");
+        expect (delayed, "right channel should be the left channel delayed by the SR-aware Haas amount");
     }
 };
 
